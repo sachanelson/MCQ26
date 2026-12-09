@@ -67,9 +67,21 @@ def ensure_service(parent, role: str):
             'Email Management → Accounts tab first.')
         return account, None
     service = accounts.get_service(account)
+    if service is None and accounts.token_path(account).exists() and accounts.credentials_path():
+        service = _renew_expired_sign_in(parent, account)
     if service is None and SignInDialog(account, parent).exec() == QDialog.DialogCode.Accepted:
         service = accounts.get_service(account)
     return account, service
+
+
+def _renew_expired_sign_in(parent, account: str):
+    """Re-run the browser sign-in for an account whose saved token expired."""
+    try:
+        accounts.sign_in(account)
+    except Exception as e:
+        QMessageBox.warning(parent, 'Sign-in failed', str(e))
+        return None
+    return accounts.get_service(account)
 
 
 class EmailAccountsPanel(QWidget):

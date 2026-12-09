@@ -289,7 +289,7 @@ class SectionMeetingGrade(Base):
     section_meeting_id      = Column(Integer, ForeignKey('section_meetings.meeting_id', ondelete='CASCADE'), nullable=False)
     student_id              = Column(Integer, ForeignKey('students.student_id', ondelete='CASCADE'), nullable=False)
     worksheet_id            = Column(String, nullable=True)
-    score                   = Column(Integer, nullable=True)
+    score                   = Column(Float, nullable=True)
     attendance_status       = Column(String, nullable=True)
     submission_status       = Column(String, nullable=True)
     grader                  = Column(String, nullable=True)
@@ -328,12 +328,48 @@ class LectureParticipation(Base):
     participation_id   = Column(Integer, primary_key=True)
     lecture_meeting_id = Column(Integer, ForeignKey('lecture_meetings.meeting_id', ondelete='CASCADE'), nullable=False)
     student_id         = Column(Integer, ForeignKey('students.student_id', ondelete='CASCADE'), nullable=False)
-    score              = Column(Integer, nullable=True)
+    score              = Column(Float, nullable=True)
     note               = Column(Text, nullable=True)
 
     __table_args__ = (
         UniqueConstraint('lecture_meeting_id', 'student_id', name='uq_lecture_participation'),
     )
+
+
+class ParticipationMod(Base):
+    """Per-student participation modification (e.g. excused absences).
+
+    section_number is 0 for the lecture table, otherwise the course section.
+    """
+    __tablename__ = 'participation_mods'
+
+    mod_id         = Column(Integer, primary_key=True)
+    student_id     = Column(Integer, ForeignKey('students.student_id', ondelete='CASCADE'), nullable=False)
+    section_number = Column(Integer, nullable=False, default=0)
+    value          = Column(Float, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint('student_id', 'section_number', name='uq_participation_mod'),
+    )
+
+
+class CourseGradeSettings(Base):
+    """Single-row JSON store for the Course Grade panel settings."""
+    __tablename__ = 'course_grade_settings'
+
+    id            = Column(Integer, primary_key=True)
+    settings_json = Column(Text, nullable=False, default='{}')
+
+
+class StudentGradeInput(Base):
+    """Per-student manual inputs used by the course grade calculation."""
+    __tablename__ = 'student_grade_inputs'
+
+    input_id            = Column(Integer, primary_key=True)
+    student_id          = Column(Integer, ForeignKey('students.student_id', ondelete='CASCADE'),
+                                 nullable=False, unique=True)
+    participation_other = Column(Float, nullable=True)
+    other_components    = Column(Float, nullable=True)
 
 
 class StudentModuleProgress(Base):
@@ -2131,6 +2167,79 @@ def save_section_participation(engine: Engine, data: Dict) -> int:
         'student_id': data['student_id'],
         'score': data.get('score'),
     })
+
+
+def get_course_grade_settings(engine: Engine) -> Dict:
+    """Return the saved Course Grade settings dict ({} if never saved)."""
+    with Session(engine) as session:
+        row = session.query(CourseGradeSettings).first()
+        if row is None or not row.settings_json:
+            return {}
+        try:
+            return json.loads(row.settings_json)
+        except ValueError:
+            logger.warning("Invalid course_grade_settings JSON; using defaults.")
+            return {}
+
+
+def save_course_grade_settings(engine: Engine, settings: Dict) -> None:
+    """Persist the Course Grade settings dict."""
+    with Session(engine) as session:
+        row = session.query(CourseGradeSettings).first()
+        if row is None:
+            row = CourseGradeSettings()
+            session.add(row)
+        row.settings_json = json.dumps(settings)
+        session.commit()
+
+
+def get_student_grade_inputs(engine: Engine) -> Dict[int, Dict[str, Optional[float]]]:
+    """Return {student_id: {'participation_other': x, 'other_components': y}}."""
+    with Session(engine) as session:
+        return {
+            row.student_id: {
+                'participation_other': row.participation_other,
+                'other_components': row.other_components,
+            }
+            for row in session.query(StudentGradeInput).all()
+        }
+
+
+def save_student_grade_input(engine: Engine, student_id: int, **fields) -> None:
+    """Upsert per-student grade inputs (participation_other, other_components)."""
+    with Session(engine) as session:
+        row = session.query(StudentGradeInput).filter_by(student_id=student_id).first()
+        if row is None:
+            row = StudentGradeInput(student_id=student_id)
+            session.add(row)
+        for key in ('participation_other', 'other_components'):
+            if key in fields:
+                setattr(row, key, fields[key])
+        session.commit()
+
+
+def get_participation_mods(engine: Engine, section_number: int = 0) -> Dict[int, Optional[float]]:
+    """Return {student_id: value} participation mods (section_number 0 = lectures)."""
+    with Session(engine) as session:
+        rows = session.query(ParticipationMod).filter_by(section_number=section_number).all()
+        return {row.student_id: row.value for row in rows}
+
+
+def save_participation_mod(engine: Engine, student_id: int, section_number: int, value: Optional[float]) -> None:
+    """Upsert a participation mod; a None value removes the row."""
+    with Session(engine) as session:
+        row = (session.query(ParticipationMod)
+               .filter_by(student_id=student_id, section_number=section_number)
+               .first())
+        if value is None:
+            if row is not None:
+                session.delete(row)
+        else:
+            if row is None:
+                row = ParticipationMod(student_id=student_id, section_number=section_number)
+                session.add(row)
+            row.value = value
+        session.commit()
 
 
 def _lecture_meeting_to_dict(row: LectureMeeting) -> Dict:

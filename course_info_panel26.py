@@ -542,6 +542,14 @@ class CourseInfoPanel(QWidget):
         time_layout.addStretch()
         form_layout.addRow("Time Settings:", time_layout)
 
+        passing_layout = QHBoxLayout()
+        self.passing_threshold_input = QLineEdit()
+        self.passing_threshold_input.setMaximumWidth(60)
+        self.passing_threshold_input.setToolTip("Minimum quiz score that counts as passing")
+        passing_layout.addWidget(self.passing_threshold_input)
+        passing_layout.addStretch()
+        form_layout.addRow("Passing Score:", passing_layout)
+
         # ---- Class meeting info ----
         class_days_layout = QHBoxLayout()
         self.class_days_input = QLineEdit()
@@ -706,6 +714,10 @@ class CourseInfoPanel(QWidget):
             self.moodle_url_input.setText(info.get('moodle_url', ''))
             self.min_signup_input.setText(str(info.get('min_signup_time', 24)))
             self.min_cancel_input.setText(str(info.get('min_cancel_time', 24)))
+            passing = float(info.get('passing_threshold', 65.0))
+            self.passing_threshold_input.setText(
+                str(int(passing)) if passing.is_integer() else str(passing)
+            )
             self.class_days_input.setText(info.get('class_days', 'T,Th'))
             self.class_start_input.setText(info.get('class_start_time', '15:55'))
             self.class_end_input.setText(info.get('class_end_time', '17:15'))
@@ -739,6 +751,13 @@ class CourseInfoPanel(QWidget):
             min_signup_text = self.min_signup_input.text().strip()
             min_cancel_text = self.min_cancel_input.text().strip()
             year_text = self.year_input.text().strip()
+            passing_text = self.passing_threshold_input.text().strip()
+            try:
+                passing_threshold = float(passing_text) if passing_text else 65.0
+            except ValueError:
+                QMessageBox.warning(self, "Invalid Passing Score",
+                                    f"'{passing_text}' is not a number.")
+                return False
             data = {
                 'course':          self.course_input.text().strip(),
                 'year':            int(year_text) if year_text.isdigit() else 2026,
@@ -749,6 +768,7 @@ class CourseInfoPanel(QWidget):
                 'moodle_url':      self.moodle_url_input.text().strip(),
                 'min_signup_time': int(min_signup_text) if min_signup_text.isdigit() else 24,
                 'min_cancel_time': int(min_cancel_text) if min_cancel_text.isdigit() else 24,
+                'passing_threshold': passing_threshold,
                 'class_days':         self.class_days_input.text().strip(),
                 'class_start_time':   self.class_start_input.text().strip(),
                 'class_end_time':         self.class_end_input.text().strip(),

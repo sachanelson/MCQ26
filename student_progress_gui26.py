@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QDialog,
 )
 from PyQt6.QtCore import Qt, QDate
+from PyQt6.QtGui import QColor
 
 # Local MCQ26 modules
 from database26 import (
@@ -42,6 +43,7 @@ from qsession_panel26 import QSessionPanel
 from grader_panel26 import GraderPanel
 from email_management26 import EmailManagementPanel
 from participation_panel26 import ParticipationPanel
+from course_grade26 import CourseGradePanel, compute_course_grades, format_number
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +103,11 @@ class StudentProgressGUI(BaseMCQApp):
         self.course_info_panel.students_saved.connect(self.participation_panel.reload)
         self.participation_panel.reload()
 
+        # Course Grade tab
+        self.course_grade_panel = CourseGradePanel(self.engine, self)
+        self.tabs.addTab(self.course_grade_panel, "Course Grade")
+        self.course_grade_panel.recompute_requested.connect(self._show_recomputed_progress)
+
         # Quiz Attempts tab
         self.quizzes_tab = self._create_quizzes_tab()
         self.tabs.addTab(self.quizzes_tab, "Quiz Attempts")
@@ -117,6 +124,17 @@ class StudentProgressGUI(BaseMCQApp):
             self._refresh_quizzes()
         elif self.tabs.widget(index) is self.progress_tab:
             self._refresh_progress()
+        elif self.tabs.widget(index) is self.participation_panel:
+            self.participation_panel.reload()
+        elif self.tabs.widget(index) is self.course_grade_panel:
+            self.course_grade_panel.reload()
+
+    def _show_recomputed_progress(self):
+        """Recompute grade columns and switch to the Student Progress tab."""
+        if self.tabs.currentWidget() is self.progress_tab:
+            self._refresh_progress()
+        else:
+            self.tabs.setCurrentWidget(self.progress_tab)
 
     # -----------------------------------------------------------------------
     # Student Progress tab
@@ -186,10 +204,11 @@ class StudentProgressGUI(BaseMCQApp):
 
         self.progress_table.clear()
         self.progress_table.setRowCount(len(students))
-        self.progress_table.setColumnCount(len(modules) + 1)
+        grade_columns = ['M', 'P', 'O', 'OvA', 'LG', 'IA', 'ILG']
+        self.progress_table.setColumnCount(len(modules) + 1 + len(grade_columns))
 
-        # Headers: student | 1 | 2 | ...
-        headers = ["Student"] + [str(m['number']) for m in modules]
+        # Headers: student | 1 | 2 | ... | M | P | O | OvA | LG
+        headers = ["Student"] + [str(m['number']) for m in modules] + grade_columns
         self.progress_table.setHorizontalHeaderLabels(headers)
 
         # Build a quick lookup: (student_id, module_number) -> progress dict
@@ -199,6 +218,12 @@ class StudentProgressGUI(BaseMCQApp):
                 'attempts_count': p.attempts_count or 0,
                 'highest_score': p.highest_score or 0.0,
             }
+        try:
+            grades = compute_course_grades(self.engine, students=students)
+        except Exception as error:
+            logger.exception("Course grade computation failed")
+            QMessageBox.warning(self, "Course Grade", f"Could not compute course grades: {error}")
+            grades = {}
 
         for row, student in enumerate(students):
             self.progress_table.setVerticalHeaderItem(row, QTableWidgetItem(student.student_code))
@@ -223,9 +248,21 @@ class StudentProgressGUI(BaseMCQApp):
                 item.setData(Qt.ItemDataRole.UserRole, (student.student_id, mnum))
                 self.progress_table.setItem(row, col, item)
 
+            grade = grades.get(student.student_id, {})
+            for offset, key in enumerate(grade_columns):
+                value = grade.get(key)
+                text = value if key in ('LG', 'ILG') else format_number(value)
+                item = QTableWidgetItem(text or '')
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if key == 'M' and grade.get('must_pass_problems'):
+                    item.setBackground(QColor('#fff2c2'))
+                    item.setToolTip('Drops limited by Must Pass:\n' + '\n'.join(grade['must_pass_problems']))
+                self.progress_table.setItem(row, len(modules) + 1 + offset, item)
+
         header = self.progress_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        for col in range(1, len(modules) + 1):
+        for col in range(1, self.progress_table.columnCount()):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
             self.progress_table.setColumnWidth(col, 70)
 

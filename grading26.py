@@ -37,6 +37,7 @@ from database26 import (
     record_quiz_attempt,
 )
 from document_ids26 import artifact_id, format_quiz_id
+from qbank_errata26 import voided_question_numbers
 import bubble_scoring26
 
 logger = logging.getLogger(__name__)
@@ -358,6 +359,7 @@ def _score_against_database(
     if not questions:
         raise ValueError(f'No generated quiz found in the database for {quiz_id}')
 
+    voided = voided_question_numbers(questions)
     correct_answers: Dict[int, Optional[str]] = {}
     correct_count = 0
     for question in questions:
@@ -365,7 +367,7 @@ def _score_against_database(
         letter = _letter_for_index(question['correct_answer_index'])
         correct_answers[q_num] = letter
         given = student_answers.get(q_num)
-        if letter is not None and given and letter in given:
+        if q_num in voided or (letter is not None and given and letter in given):
             correct_count += 1
 
     total = len(questions)
@@ -412,12 +414,14 @@ def rescore_result(
     forced_correct_question_ids: Optional[set] = None,
 ) -> GradingResult:
     forced_correct_question_ids = forced_correct_question_ids or set()
+    voided = voided_question_numbers(result.quiz_questions)
     correct_count = 0
     for question in result.quiz_questions:
         q_num = question['question_number']
         letter = result.correct_answers.get(q_num)
         given = result.student_answers.get(q_num, [])
         forced_correct = (
+            q_num in voided or
             question.get('question_id') in forced_correct_question_ids or
             (question.get('question_text') or '').strip() in forced_correct_question_ids
         )
@@ -2140,11 +2144,12 @@ def _send_feedback_if_enabled(engine, result: GradingResult, is_regrade: bool = 
         int(q['question_number']) for q in result.quiz_questions
     } if result.quiz_questions else set(correct_answers.keys())
 
+    voided = voided_question_numbers(result.quiz_questions or [])
     incorrect = []
     for q in sorted(question_numbers):
         correct = correct_answers.get(q)
         given = student_answers.get(q, [])
-        if correct is not None and correct not in given:
+        if q not in voided and correct is not None and correct not in given:
             incorrect.append(q)
 
     logger.info(f'{result.quiz_id}: {len(incorrect)} incorrect MCQ question(s) for feedback: {incorrect}')
