@@ -133,6 +133,13 @@ class GraderPanel(QWidget):
         load_pending_button.setMaximumWidth(130)
         load_pending_button.clicked.connect(self._load_pending_quant)
         quant_points_row.addWidget(load_pending_button)
+        self.include_scored = QCheckBox('Include already-scored')
+        self.include_scored.setChecked(False)
+        self.include_scored.setToolTip(
+            'Also list Quant quizzes that already have a final score '
+            '(e.g. rescans that lost their Quant points); their Status shows the existing score.'
+        )
+        quant_points_row.addWidget(self.include_scored)
         quant_points_row.addStretch()
         form.addRow('', quant_points_row)
 
@@ -721,6 +728,9 @@ class GraderPanel(QWidget):
         if result.overwrite_declined:
             return 'Skipped'
         if result.has_quant and not self._is_row_complete(row):
+            scored = getattr(result, 'already_scored', None)
+            if scored is not None:
+                return f'Scored {scored}'
             return 'Pending'
         if result.quiz_id in self._recorded_ids:
             return 'Recorded'
@@ -1052,11 +1062,20 @@ class GraderPanel(QWidget):
 
     def _load_pending_quant(self):
         rows = get_pending_quant_quizzes(self.engine)
-        if not rows:
-            QMessageBox.information(self, 'No Pending Quant', 'No quizzes are awaiting Quant scores.')
+        scored_rows = [row for row in rows if row.get('score') is not None]
+        if self.include_scored.isChecked():
+            rows_to_load = rows
+        else:
+            rows_to_load = [row for row in rows if row.get('score') is None]
+        if not rows_to_load:
+            note = ''
+            if scored_rows:
+                note = (f' ({len(scored_rows)} already have final scores; '
+                        'tick "Include already-scored" to list them.)')
+            QMessageBox.information(self, 'No Pending Quant', 'No quizzes are awaiting Quant scores.' + note)
             return
         results = []
-        for row in rows:
+        for row in rows_to_load:
             student = row.get('student') or {}
             name_parts = (student.get('name') or '').split()
             components = [ComponentScore(
@@ -1073,7 +1092,7 @@ class GraderPanel(QWidget):
                     component_type='quant', correct=quant_earned, total=quant_total,
                     score_pct=100.0 * quant_earned / quant_total if quant_total else 0.0,
                 ))
-            results.append(GradingResult(
+            result = GradingResult(
                 quiz_id=row['quiz_id'],
                 student_code=student.get('student_code'),
                 module_number=row['module_number'],
@@ -1087,9 +1106,16 @@ class GraderPanel(QWidget):
                 last_name=name_parts[-1].lower() if name_parts else '',
                 grading_session_id=row.get('grading_session_id'),
                 date_taken=row.get('date_taken'),
-            ))
+            )
+            if row.get('score') is not None:
+                result.already_scored = row['score']
+            results.append(result)
         self._show_results(results, [])
-        self.status_label.setText(f'Loaded {len(results)} quiz(es) awaiting Quant grading.')
+        skipped = len(scored_rows) if not self.include_scored.isChecked() else 0
+        text = f'Loaded {len(results)} quiz(es) awaiting Quant grading.'
+        if skipped:
+            text += f' ({skipped} already-scored hidden — tick "Include already-scored" to list them.)'
+        self.status_label.setText(text)
 
     def _update_scores(self):
         if TEST_MODE:

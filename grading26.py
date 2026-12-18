@@ -520,18 +520,13 @@ def _read_answers_for_quiz_id(
 # Generated-quiz pagination helpers
 # ---------------------------------------------------------------------------
 def _find_generated_quiz_pdf(course_folder: str, quiz_id: str) -> Optional[Path]:
-    """Return the path to the generated combined MCQ+Quant PDF for *quiz_id*,
-    searching the module quiz folder and any section subfolders.
+    """Return the path to the generated combined MCQ+Quant PDF for *quiz_id*.
+
+    File names are unique per quiz ID, so an indexed search covers both the
+    legacy module/section/attempt layout and the current group-first layout.
     """
-    document = bubble_scoring26.parse_document_id(quiz_id)
-    module_folder = Path(course_folder).expanduser() / f'module{document.module_number}' / 'quizzes'
-    if not module_folder.is_dir():
-        return None
-    target = f'{quiz_id}Q.pdf'
-    for root, _dirs, files in os.walk(module_folder):
-        if target in files:
-            return Path(root) / target
-    return None
+    import artifact_layout26
+    return artifact_layout26.find_artifact(course_folder, f'{quiz_id}Q.pdf')
 
 
 def _get_mcq_page_count(course_folder: str, quiz_id: str) -> int:
@@ -1586,6 +1581,18 @@ def record_grading_result(
 # ---------------------------------------------------------------------------
 # High-level flow
 # ---------------------------------------------------------------------------
+def _find_quant_answer_key(course_folder: str, quiz_id: str) -> Optional[Path]:
+    """Return the Quant answer-key PDF for *quiz_id*, wherever it was printed.
+
+    The key cannot be located from the student's enrolled section: a quiz is
+    filed under the section whose session it was printed for, which differs
+    for spare quizzes taken by (or transferred to) students of other
+    sections.  Search the module's quiz tree instead.
+    """
+    import artifact_layout26
+    return artifact_layout26.find_artifact(course_folder, f'{quiz_id}_quant_answer.pdf')
+
+
 def _collate_quant_answer_keys(
     results: List[GradingResult], course_folder: str, grading_dir: str,
 ) -> List[Path]:
@@ -1594,18 +1601,14 @@ def _collate_quant_answer_keys(
     for result in results:
         if not result.has_quant or result.section_number is None:
             continue
-        attempt = int(result.quiz_id.split('_')[-1])
-        answer_path = (
-            Path(course_folder) / f'module{result.module_number}' / 'quizzes'
-            / f'section{result.section_number}' / f'attempt{attempt}' / 'answers'
-            / 'QUANT' / f'{result.quiz_id}_quant_answer.pdf'
-        )
-        if answer_path.is_file():
+        answer_path = _find_quant_answer_key(course_folder, result.quiz_id)
+        if answer_path is not None:
             last = result.last_name or _last_name(result.student_name)
             first = result.first_name or _first_name(result.student_name)
             entries.append((last, first, result.quiz_id, answer_path))
         else:
-            logger.warning(f'Quant answer key not found for {result.quiz_id}: {answer_path}')
+            logger.warning(f'Quant answer key not found for {result.quiz_id} under '
+                           f'module{result.module_number}/quizzes')
 
     if not entries:
         return []
@@ -1859,10 +1862,10 @@ def build_replacement_packet(engine, results: List[GradingResult], grading_dir: 
             section = student.section_number if student.section_number is not None else 0
             entry = dict(base_entry, quiz_id=candidate.quiz_id)
             try:
-                expected = _quiz_pdf_path(course_folder, module, section,
-                                          attempt, candidate.quiz_id)
-                pdf_path = _find_quiz_pdf(course_folder, module, section, attempt,
-                                          candidate.quiz_id)
+                import artifact_layout26
+                pdf_path = artifact_layout26.find_artifact(
+                    course_folder, f'{artifact_id(candidate.quiz_id, "Q")}.pdf')
+                expected = f'quizzes/<group>/module{module}/questions/{artifact_id(candidate.quiz_id, "Q")}.pdf'
             except Exception as e:
                 logger.warning(f'Replacement packet: could not locate {candidate.quiz_id}: {e}')
                 expected = '(could not derive expected path)'

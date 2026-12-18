@@ -55,6 +55,7 @@ from quiz_generator26 import (
     _find_start_attempt, _module_quiz_folder, create_quizzes_for_students,
     load_question_banks, pdf_page_count, stamp_page_numbers_to_pdf,
 )
+import artifact_layout26
 from document_ids26 import artifact_id, format_quiz_id
 from OneUn import answer_template_total_points, load_problem_definition, OneUnODTGenerator, ProblemDefinition
 
@@ -246,10 +247,11 @@ class MCQGeneratorGUI(BaseMCQApp):
         packet_layout = QHBoxLayout()
         self.packet_none_radio = QRadioButton("No group packet")
         self.packet_section_radio = QRadioButton("Section group packets")
-        self.packet_single_radio = QRadioButton("Single packet")
+        self.packet_single_radio = QRadioButton("Single packet by attempt")
+        self.packet_today_radio = QRadioButton("Single packet for today")
         self.packet_none_radio.setChecked(True)
         for _r in (self.packet_none_radio, self.packet_section_radio,
-                   self.packet_single_radio):
+                   self.packet_single_radio, self.packet_today_radio):
             packet_layout.addWidget(_r)
         packet_layout.addStretch()
         _packet_tip = (
@@ -260,7 +262,11 @@ class MCQGeneratorGUI(BaseMCQApp):
         self.packet_section_radio.setToolTip(
             _packet_tip + " One packet per section.")
         self.packet_single_radio.setToolTip(
-            _packet_tip + " All selected students in one packet with a single cover sheet.")
+            _packet_tip + " All selected students in one packet per attempt with a single cover sheet.")
+        self.packet_today_radio.setToolTip(
+            "Merge the quizzes created by this press of Create Quizzes (all attempts, "
+            "all sections) into one packet without a cover sheet. "
+            "The packet is written to quiz_packet_<quiz date>/ in the course folder.")
         form_layout.addRow("Group packet:", packet_layout)
 
         # Reset quiz data (testing)
@@ -508,11 +514,11 @@ class MCQGeneratorGUI(BaseMCQApp):
                         course_folder=course_folder,
                         bank_questions=bank_questions,
                     )
-                    quiz_folder = _module_quiz_folder(module_number, course_folder, section=section_number)
                     for code, quiz_ids in section_created.items():
+                        module_dir = artifact_layout26.quiz_write_dir(
+                            course_folder, self.engine, get_student_by_code(self.engine, code), module_number)
                         for quiz_id in quiz_ids:
-                            attempt = int(quiz_id.split('_')[-1])
-                            quiz_pdf = os.path.join(quiz_folder, f'attempt{attempt}', 'questions', f'{artifact_id(quiz_id, "Q")}.pdf')
+                            quiz_pdf = os.path.join(module_dir, 'questions', f'{artifact_id(quiz_id, "Q")}.pdf')
                             if os.path.exists(quiz_pdf):
                                 stamp_page_numbers_to_pdf(quiz_pdf)
 
@@ -530,6 +536,13 @@ class MCQGeneratorGUI(BaseMCQApp):
                             module_number,
                             course_folder,
                             title=base_packet_title,
+                        )
+                    elif self.packet_today_radio.isChecked():
+                        self._create_daily_packet(
+                            all_created,
+                            module_number,
+                            course_folder,
+                            quiz_date,
                         )
                     else:
                         for section_number in sorted(code_groups.keys()):
@@ -630,7 +643,6 @@ class MCQGeneratorGUI(BaseMCQApp):
             for a in range(attempts)
         ]
 
-        quiz_folder = _module_quiz_folder(module_number, course_folder, section=section_number)
         odt_quiz_folder = os.path.join(course_folder, 'module' + str(module_number), 'templates', 'ODT_quizzes')
         os.makedirs(odt_quiz_folder, exist_ok=True)
 
@@ -657,7 +669,9 @@ class MCQGeneratorGUI(BaseMCQApp):
             raise ValueError('Failed to generate first MCQ.')
         first_quiz_id = first_created[first_code][0]
         first_attempt = int(first_quiz_id.split('_')[-1])
-        first_mcq_pdf = os.path.join(quiz_folder, f'attempt{first_attempt}', 'questions', artifact_id(first_quiz_id, 'Q') + '.pdf')
+        first_module_dir = artifact_layout26.quiz_write_dir(
+            course_folder, self.engine, get_student_by_code(self.engine, first_code), module_number)
+        first_mcq_pdf = os.path.join(first_module_dir, 'questions', artifact_id(first_quiz_id, 'Q') + '.pdf')
         if not os.path.exists(first_mcq_pdf):
             raise FileNotFoundError('First MCQ PDF not found: ' + first_mcq_pdf)
         mcq_pages = pdf_page_count(first_mcq_pdf)
@@ -809,14 +823,15 @@ class MCQGeneratorGUI(BaseMCQApp):
         # 5. Append each ODT PDF to the corresponding MCQ PDF
         # -------------------------------------------------------------------
         for code, quiz_ids in created.items():
+            module_dir = artifact_layout26.quiz_write_dir(
+                course_folder, self.engine, get_student_by_code(self.engine, code), module_number)
             for attempt_index, quiz_id in enumerate(quiz_ids, start=1):
-                attempt = int(quiz_id.split('_')[-1])
-                quiz_pdf = os.path.join(quiz_folder, f'attempt{attempt}', 'questions', artifact_id(quiz_id, 'Q') + '.pdf')
+                quiz_pdf = os.path.join(module_dir, 'questions', artifact_id(quiz_id, 'Q') + '.pdf')
                 if (code, attempt_index) in odt_pdf_map and os.path.exists(quiz_pdf):
                     self._append_pdf_to_pdf(quiz_pdf, odt_pdf_map[(code, attempt_index)], quiz_pdf)
 
                 quant_key_pdf = os.path.join(
-                    quiz_folder, f'attempt{attempt}', 'answers', 'QUANT',
+                    module_dir, 'answers', 'QUANT',
                     f'{quiz_id}_quant_answer.pdf',
                 )
                 if (code, attempt_index) in odt_ak_pdf_map:
@@ -827,19 +842,20 @@ class MCQGeneratorGUI(BaseMCQApp):
         # 6. Stamp page numbers on the combined PDFs
         # -------------------------------------------------------------------
         for code, quiz_ids in created.items():
+            module_dir = artifact_layout26.quiz_write_dir(
+                course_folder, self.engine, get_student_by_code(self.engine, code), module_number)
             for quiz_id in quiz_ids:
-                attempt = int(quiz_id.split('_')[-1])
-                quiz_pdf = os.path.join(quiz_folder, f'attempt{attempt}', 'questions', artifact_id(quiz_id, 'Q') + '.pdf')
+                quiz_pdf = os.path.join(module_dir, 'questions', artifact_id(quiz_id, 'Q') + '.pdf')
                 if os.path.exists(quiz_pdf):
                     stamp_page_numbers_to_pdf(quiz_pdf)
                 mcq_key_pdf = os.path.join(
-                    quiz_folder, f'attempt{attempt}', 'answers', 'MCQ',
+                    module_dir, 'answers', 'MCQ',
                     artifact_id(quiz_id, 'A') + '.pdf',
                 )
                 if os.path.exists(mcq_key_pdf):
                     stamp_page_numbers_to_pdf(mcq_key_pdf)
                 quant_key_pdf = os.path.join(
-                    quiz_folder, f'attempt{attempt}', 'answers', 'QUANT',
+                    module_dir, 'answers', 'QUANT',
                     f'{quiz_id}_quant_answer.pdf',
                 )
                 if os.path.exists(quant_key_pdf):
@@ -867,7 +883,7 @@ class MCQGeneratorGUI(BaseMCQApp):
             'One Unknown Appended',
             'Generated ' + str(len(final_odt_files)) + ' One Unknown ODT file(s) appended to the MCQ quiz. '
             'Quant questions start at Q' + str(total_mcq_questions + 1) + ', page ' + str(mcq_pages + 1) + '. '
-            'Combined total pages: ' + str(total_pages) + '. MCQs: ' + quiz_folder + ' ODTs: ' + odt_quiz_folder
+            'Combined total pages: ' + str(total_pages) + '. MCQs under quizzes/ ODTs: ' + odt_quiz_folder
         )
 
         return created
@@ -1037,7 +1053,7 @@ class MCQGeneratorGUI(BaseMCQApp):
         module{module_number}/quizzes/section{section}.  *group_prefix*
         replaces the default 'Group' token used in the packet file name.
         '''
-        quiz_folder = _module_quiz_folder(module_number, course_folder, section=section)
+        packet_home = artifact_layout26.packets_dir(course_folder, module_number)
         attempts: Dict[int, List[Tuple[str, str]]] = {}
         for code, quiz_ids in created.items():
             for quiz_id in quiz_ids:
@@ -1051,17 +1067,25 @@ class MCQGeneratorGUI(BaseMCQApp):
             sorted_items = sorted(code_quiz_ids, key=lambda item: self._student_sort_key(item[0]))
             question_pdf_paths = []
             for code, quiz_id in sorted_items:
+                module_dir = artifact_layout26.quiz_write_dir(
+                    course_folder, self.engine, get_student_by_code(self.engine, code), module_number)
                 question_pdf = os.path.join(
-                    quiz_folder, f'attempt{attempt}', 'questions',
+                    module_dir, 'questions',
                     f"{artifact_id(quiz_id, 'Q')}.pdf"
                 )
+                if not os.path.exists(question_pdf):
+                    # components may already have been merged once and moved
+                    found = artifact_layout26.find_artifact(course_folder, f"{artifact_id(quiz_id, 'Q')}.pdf")
+                    if found is not None:
+                        question_pdf = str(found)
                 if os.path.exists(question_pdf):
                     question_pdf_paths.append(question_pdf)
             if not question_pdf_paths:
                 continue
             group_name = artifact_id(format_quiz_id(group_prefix, module_number, attempt), 'Q')
-            group_path = os.path.join(quiz_folder, f'attempt{attempt}', 'questions', f'{group_name}.pdf')
-            cover_path = os.path.join(quiz_folder, f'attempt{attempt}', 'questions', f'{group_name}_coversheet.pdf')
+            os.makedirs(packet_home, exist_ok=True)
+            group_path = os.path.join(packet_home, f'{group_name}.pdf')
+            cover_path = os.path.join(packet_home, f'{group_name}_coversheet.pdf')
             self._build_coversheet_pdf(
                 title,
                 [code for code, _ in sorted_items],
@@ -1069,10 +1093,10 @@ class MCQGeneratorGUI(BaseMCQApp):
             )
             self._merge_pdfs(question_pdf_paths, group_path, cover_pdf=cover_path)
 
-            # Move component PDFs into subdirectories
-            individual_question_dir = os.path.join(quiz_folder, f'attempt{attempt}', 'questions', 'Individual')
-            os.makedirs(individual_question_dir, exist_ok=True)
+            # Move component PDFs into their own module dir's Individual subdirectory
             for src in question_pdf_paths:
+                individual_question_dir = os.path.join(os.path.dirname(src), 'Individual')
+                os.makedirs(individual_question_dir, exist_ok=True)
                 shutil.move(src, os.path.join(individual_question_dir, os.path.basename(src)))
 
             # Remove the temporary coversheet PDF
@@ -1109,8 +1133,7 @@ class MCQGeneratorGUI(BaseMCQApp):
         packet (with a single cover sheet listing all students) is written to
         module{module_number}/quizzes/packets/attempt{attempt}/.
         '''
-        packet_root = os.path.join(
-            course_folder, f'module{module_number}', 'quizzes', 'packets')
+        packet_root = artifact_layout26.packets_dir(course_folder, module_number)
         attempts: Dict[int, List[Tuple[str, str]]] = {}
         for code, quiz_ids in created.items():
             for quiz_id in quiz_ids:
@@ -1124,11 +1147,10 @@ class MCQGeneratorGUI(BaseMCQApp):
             sorted_items = sorted(code_quiz_ids, key=lambda item: self._student_sort_key(item[0]))
             question_pdf_paths = []
             for code, quiz_id in sorted_items:
-                section_number = self._section_for_code(code) or 0
-                quiz_folder = _module_quiz_folder(
-                    module_number, course_folder, section=section_number)
+                module_dir = artifact_layout26.quiz_write_dir(
+                    course_folder, self.engine, get_student_by_code(self.engine, code), module_number)
                 question_pdf = os.path.join(
-                    quiz_folder, f'attempt{attempt}', 'questions',
+                    module_dir, 'questions',
                     f"{artifact_id(quiz_id, 'Q')}.pdf"
                 )
                 if os.path.exists(question_pdf):
@@ -1140,7 +1162,7 @@ class MCQGeneratorGUI(BaseMCQApp):
 
             prefix = self._next_single_packet_prefix(module_number, attempt, packet_root)
             group_name = artifact_id(format_quiz_id(prefix, module_number, attempt), 'Q')
-            out_dir = os.path.join(packet_root, f'attempt{attempt}')
+            out_dir = packet_root
             group_path = os.path.join(out_dir, f'{group_name}.pdf')
             cover_path = os.path.join(out_dir, f'{group_name}_coversheet.pdf')
             self._build_coversheet_pdf(
@@ -1162,6 +1184,76 @@ class MCQGeneratorGUI(BaseMCQApp):
                 pass
 
             print(f'[INFO] Created combined quiz packet: {group_path}')
+
+    def _next_daily_packet_prefix(self, module_number: int, quiz_date: str,
+                                  packet_dir: str) -> str:
+        '''Return the next unused 'All<letter>' prefix for a daily packet.'''
+        pattern = re.compile(
+            r'All([a-z])' + re.escape(f'{module_number:02d}Q_{quiz_date}') + r'\.pdf$')
+        used = set()
+        if os.path.isdir(packet_dir):
+            for f in os.listdir(packet_dir):
+                m = pattern.match(f)
+                if m:
+                    used.add(m.group(1))
+        for letter in 'abcdefghijklmnopqrstuvwxyz':
+            if letter not in used:
+                return f'All{letter}'
+        return 'All'
+
+    def _create_daily_packet(self, created: Dict[str, List[str]], module_number: int,
+                             course_folder: str, quiz_date: str):
+        '''Merge the question PDFs of just the quizzes created by this press of
+        Create Quizzes into one packet without a cover sheet, written to
+        quiz_packet_<quiz_date>/ in the course folder.
+
+        Unlike _create_single_packet, quizzes are combined across all attempt
+        numbers and all sections into a single packet per press. Earlier
+        quizzes that happen to be sitting in the attempt folders are never
+        included: only the quiz IDs in *created* are merged. Component PDFs
+        are moved into their own section's Individual directory afterwards,
+        exactly as for the other packet types.
+        '''
+        items = []
+        for code, quiz_ids in created.items():
+            module_dir = artifact_layout26.quiz_write_dir(
+                course_folder, self.engine, get_student_by_code(self.engine, code), module_number)
+            for quiz_id in quiz_ids:
+                try:
+                    attempt = int(quiz_id.split('_')[-1])
+                except ValueError:
+                    continue
+                question_pdf = os.path.join(
+                    module_dir, 'questions',
+                    f"{artifact_id(quiz_id, 'Q')}.pdf"
+                )
+                if os.path.exists(question_pdf):
+                    items.append((code, attempt, question_pdf))
+                else:
+                    print(f'[WARNING] Quiz PDF not found for {quiz_id}: {question_pdf}')
+
+        if not items:
+            print('[INFO] Single packet for today: no quiz PDFs found for the '
+                  'quizzes just created; nothing to merge.')
+            return
+
+        items.sort(key=lambda item: (self._student_sort_key(item[0]), item[1]))
+        question_pdf_paths = [path for _code, _attempt, path in items]
+
+        packet_dir = os.path.join(course_folder, f'quiz_packet_{quiz_date}')
+        os.makedirs(packet_dir, exist_ok=True)
+        prefix = self._next_daily_packet_prefix(module_number, quiz_date, packet_dir)
+        packet_name = f'{prefix}{module_number:02d}Q_{quiz_date}.pdf'
+        packet_path = os.path.join(packet_dir, packet_name)
+        self._merge_pdfs(question_pdf_paths, packet_path)
+
+        for src in question_pdf_paths:
+            individual_dir = os.path.join(os.path.dirname(src), 'Individual')
+            os.makedirs(individual_dir, exist_ok=True)
+            shutil.move(src, os.path.join(individual_dir, os.path.basename(src)))
+
+        print(f'[INFO] Created daily quiz packet: {packet_path} '
+              f'({len(question_pdf_paths)} quizzes)')
 
     def _create_quant_packets(self, main_files: List[str], answer_key_files: List[str],
                               student_codes: List[str], module: int, output_dir: str,
@@ -1326,7 +1418,7 @@ class MCQGeneratorGUI(BaseMCQApp):
         module{module_number}/quizzes/section{section_number} for names like
         S{section_number}<letter>{module:02d}_{attempt:04d}Q.pdf.
         """
-        quiz_folder = _module_quiz_folder(module_number, course_folder, section=section_number)
+        quiz_folder = artifact_layout26.packets_dir(course_folder, module_number)
         prefix = f'S{section_number}'
         pattern = re.compile(re.escape(prefix) + r'([a-z])\d{2}_\d{4}.*\.pdf$')
         used = set()
@@ -2325,7 +2417,10 @@ class MCQGeneratorGUI(BaseMCQApp):
             except Exception as e:
                 print(f"Warning: could not load student names: {e}")
 
-            output_dir = os.path.join(course_folder, f'module{module}', subdir, f'section{section_number}')
+            # Batch generation staging: print batches are inherently per-section,
+            # so ODT output stays grouped by section even under other artifact
+            # groupings; only the path shape is new (group before module).
+            output_dir = os.path.join(course_folder, subdir, f'section{section_number}', f'module{module}')
             os.makedirs(output_dir, exist_ok=True)
             section_output_dirs.append(output_dir)
 

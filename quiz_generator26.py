@@ -14,6 +14,7 @@ It relies on the local MCQ26 modules:
 """
 import io
 import os
+import artifact_layout26
 import random
 import re
 import json
@@ -651,12 +652,15 @@ def create_quizzes_for_students(
             if sec:
                 section_code = sec.get('code', '')
 
-            quiz_folder = _module_quiz_folder(module_number, course_folder, section=section_number)
-            attempt_folder = os.path.join(quiz_folder, f'attempt{attempt}')
-            attempt_quiz_folder = os.path.join(attempt_folder, 'questions')
-            attempt_key_folder = os.path.join(attempt_folder, 'answers', 'MCQ')
-            attempt_answer_json_folder = os.path.join(attempt_folder, 'answers', 'JSON')
-            attempt_json_folder = os.path.join(attempt_folder, 'JSON')
+            # Artifacts live in <course>/quizzes/<group>/module<N>/ with no
+            # attempt level; file names are unique per quiz ID (which carries
+            # the attempt number), so attempts never collide on disk.
+            module_dir = artifact_layout26.quiz_write_dir(
+                course_folder, engine, student, module_number)
+            attempt_quiz_folder = os.path.join(module_dir, 'questions')
+            attempt_key_folder = os.path.join(module_dir, 'answers', 'MCQ')
+            attempt_answer_json_folder = os.path.join(module_dir, 'answers', 'JSON')
+            attempt_json_folder = os.path.join(module_dir, 'JSON')
             os.makedirs(attempt_quiz_folder, exist_ok=True)
             os.makedirs(attempt_key_folder, exist_ok=True)
             os.makedirs(attempt_answer_json_folder, exist_ok=True)
@@ -803,10 +807,20 @@ def list_module_quizzes(module_number: int, course_folder: str) -> List[str]:
 
     Searches the module quizzes folder and any section{N} subdirectories.
     """
-    quiz_folder = _module_quiz_folder(module_number, course_folder)
     paths: List[str] = []
-    for root, _, files in os.walk(quiz_folder):
-        for f in files:
-            if f.endswith('Q.pdf'):
-                paths.append(os.path.join(root, f))
+    seen = set()
+    # New layout: <course>/quizzes/<group>/module<N>/... ; also sweep legacy tree.
+    roots = [os.path.join(course_folder, 'quizzes'),
+             _module_quiz_folder(module_number, course_folder)]
+    for base in roots:
+        if not os.path.isdir(base):
+            continue
+        for root, _, files in os.walk(base):
+            if os.path.sep + f'module{module_number}' + os.path.sep not in root + os.path.sep \
+                    and not root.startswith(_module_quiz_folder(module_number, course_folder)):
+                continue
+            for f in files:
+                if f.endswith('Q.pdf') and f not in seen:
+                    seen.add(f)
+                    paths.append(os.path.join(root, f))
     return sorted(paths)

@@ -90,6 +90,7 @@ class CourseInfo(Base):
     section_first_day    = Column(String,  nullable=True, default='')     # YYYY-MM-DD, first section meeting
     section_meeting_count = Column(Integer, nullable=True, default=12)     # max section meetings per section
     num_sections         = Column(Integer, nullable=True, default=0)
+    artifact_grouping    = Column(String,  nullable=True, default='section')  # 'section', 'name' or 'range'
 
     def __repr__(self):
         return f"<CourseInfo(course='{self.course}', folder='{self.course_folder}')>"
@@ -177,6 +178,7 @@ class Student(Base):
     academic_level   = Column(String,  nullable=True)  # e.g. UG, GRAD, TA
     program_of_study = Column(String,  nullable=True)
     section_number   = Column(Integer, nullable=True)  # FK to course_sections.section_number
+    course_name      = Column(String,  nullable=True)  # short display/folder name; NULL = derive from name
     enrolled         = Column(Boolean, nullable=False, default=True)
     created_at       = Column(DateTime, default=datetime.now)
 
@@ -601,6 +603,9 @@ def _migrate_add_columns(engine: Engine) -> None:
         if 'num_sections' not in ci_cols:
             _add_col('num_sections', 'INTEGER DEFAULT 0')
             logger.info("Migration: added 'num_sections' to course_info.")
+        if 'artifact_grouping' not in ci_cols:
+            _add_col('artifact_grouping', "VARCHAR DEFAULT 'section'")
+            logger.info("Migration: added 'artifact_grouping' to course_info.")
         if 'section_first_day' not in ci_cols:
             _add_col('section_first_day', "VARCHAR DEFAULT ''")
             logger.info("Migration: added 'section_first_day' to course_info.")
@@ -626,6 +631,9 @@ def _migrate_add_columns(engine: Engine) -> None:
             logger.info("Migration: added 'section_number' to students.")
         if 'enrolled' not in st_cols:
             conn.execute(text('ALTER TABLE students ADD COLUMN enrolled BOOLEAN NOT NULL DEFAULT 1'))
+        if 'course_name' not in st_cols:
+            conn.execute(text('ALTER TABLE students ADD COLUMN course_name VARCHAR'))
+            logger.info("Migration: added 'course_name' to students.")
             logger.info("Migration: added 'enrolled' to students.")
         # --- course_sections ---
         cs_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(course_sections)"))}
@@ -893,6 +901,7 @@ def get_course_info(engine: Engine) -> Dict:
             'section_first_day':     row.section_first_day     or '',
             'section_meeting_count': row.section_meeting_count if row.section_meeting_count is not None else 12,
             'num_sections':          row.num_sections          if row.num_sections is not None else 0,
+            'artifact_grouping':     row.artifact_grouping     or 'section',
         }
 
 
@@ -926,6 +935,9 @@ def save_course_info(engine: Engine, data: Dict) -> None:
         row.section_first_day     = data.get('section_first_day',     row.section_first_day     or '')
         row.section_meeting_count = data.get('section_meeting_count', row.section_meeting_count if row.section_meeting_count is not None else 12)
         row.num_sections          = data.get('num_sections',          row.num_sections          if row.num_sections is not None else 0)
+        grouping = data.get('artifact_grouping')
+        if grouping in ('section', 'name', 'range'):
+            row.artifact_grouping = grouping
         session.commit()
 
 
@@ -967,6 +979,39 @@ def student_name_sort_key(name: str) -> Tuple[str, str]:
         return (parts[1].casefold(), parts[0].casefold())
     single = (parts[0] if parts else '').casefold()
     return (single, single)
+
+
+def default_course_name(name: str) -> str:
+    """Default Course Name for a full name: the first two whitespace-separated
+    parts when there are three or more, otherwise the full name."""
+    parts = (name or '').strip().split()
+    if len(parts) > 2:
+        return ' '.join(parts[:2])
+    return ' '.join(parts)
+
+
+def _student_field(student, *names):
+    for n in names:
+        if isinstance(student, dict):
+            v = student.get(n)
+        else:
+            v = getattr(student, n, None)
+        if v not in (None, ''):
+            return v
+    return ''
+
+
+def student_course_name(student) -> str:
+    """A student's effective Course Name (stored override or derived default)."""
+    override = (_student_field(student, 'course_name') or '').strip()
+    if override:
+        return override
+    return default_course_name(_student_field(student, 'name') or '')
+
+
+def course_name_to_folder(course_name: str) -> str:
+    """Folder form of a Course Name: whitespace runs become single underscores."""
+    return '_'.join((course_name or '').split())
 
 
 def get_all_students(engine: Engine, enrolled_only: bool = True) -> List[Student]:
@@ -1043,6 +1088,8 @@ def save_enrolled_students(engine: Engine, students: List[Dict], removed_student
             row.student_code = code
             row.section_number = section_number
             row.email = email
+            course_name = str(data.get('course_name') or '').strip()
+            row.course_name = course_name or None
             row.enrolled = True
             assigned_codes.add(folded_code)
         for student_id in removed_student_ids:

@@ -73,22 +73,14 @@ def load_quiz_metadata(course_folder: str, quiz_id: str) -> Optional[Dict[str, A
         with open(path, 'r') as f:
             return json.load(f)
 
-    # Search section subdirectories
-    document = parse_document_id(quiz_id)
-    module_quizzes = (
-        Path(course_folder).expanduser() / f'module{document.module_number}' / 'quizzes'
-    )
-    candidate = module_quizzes / f'attempt{document.sequence}' / 'JSON' / f'{quiz_id}QM.json'
-    if candidate.is_file():
-        with open(candidate, 'r') as f:
+    # Sectioned legacy layout and the current <course>/quizzes/<group>/module<N> layout:
+    # file names are unique per quiz ID, so an indexed search of the artifact
+    # trees finds the metadata wherever it was written.
+    import artifact_layout26
+    found = artifact_layout26.find_artifact(course_folder, f'{quiz_id}QM.json')
+    if found is not None:
+        with open(found, 'r') as f:
             return json.load(f)
-    if module_quizzes.is_dir():
-        for section_dir in sorted(module_quizzes.iterdir()):
-            if section_dir.is_dir() and section_dir.name.startswith('section'):
-                candidate = section_dir / f'attempt{document.sequence}' / 'JSON' / f'{quiz_id}QM.json'
-                if candidate.is_file():
-                    with open(candidate, 'r') as f:
-                        return json.load(f)
     return None
 
 

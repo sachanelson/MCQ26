@@ -23,7 +23,7 @@ from database26 import (
     get_semester_calendar, save_semester_calendar, compute_meeting_dates,
     get_all_classrooms, save_classroom, delete_classroom,
     get_section_meetings, save_section_meeting,
-    get_all_students, save_enrolled_students,
+    get_all_students, save_enrolled_students, default_course_name, student_course_name,
     get_lecture_meetings, generate_lecture_meetings,
     student_name_sort_key,
 )
@@ -38,14 +38,14 @@ class EnrolledStudentsDialog(QDialog):
         self.setWindowTitle('Manage Enrolled Students')
         self.resize(700, 480)
         layout = QVBoxLayout(self)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(['Name', 'Code', 'Section', 'Email'])
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(['Name', 'Course Name', 'Code', 'Section', 'Email'])
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         layout.addWidget(self.table)
         buttons = QHBoxLayout()
         add_button = QPushButton('Add Student')
@@ -73,10 +73,11 @@ class EnrolledStudentsDialog(QDialog):
             name_item = QTableWidgetItem(student.name or '')
             name_item.setData(Qt.ItemDataRole.UserRole, student.student_id)
             self.table.setItem(row, 0, name_item)
-            self.table.setItem(row, 1, QTableWidgetItem(student.student_code or ''))
+            self.table.setItem(row, 1, QTableWidgetItem(student_course_name(student)))
+            self.table.setItem(row, 2, QTableWidgetItem(student.student_code or ''))
             section = '' if student.section_number is None else str(student.section_number)
-            self.table.setItem(row, 2, QTableWidgetItem(section))
-            self.table.setItem(row, 3, QTableWidgetItem(student.email or ''))
+            self.table.setItem(row, 3, QTableWidgetItem(section))
+            self.table.setItem(row, 4, QTableWidgetItem(student.email or ''))
 
     def _add_student_row(self):
         row = self.table.rowCount()
@@ -87,6 +88,7 @@ class EnrolledStudentsDialog(QDialog):
         self.table.setItem(row, 1, QTableWidgetItem(''))
         self.table.setItem(row, 2, QTableWidgetItem(''))
         self.table.setItem(row, 3, QTableWidgetItem(''))
+        self.table.setItem(row, 4, QTableWidgetItem(''))
         self.table.setCurrentCell(row, 0)
         self.table.editItem(self.table.item(row, 0))
 
@@ -121,8 +123,25 @@ class EnrolledStudentsDialog(QDialog):
         """
         if old_section == new_section or not course_folder or not Path(course_folder).expanduser().is_dir():
             return
+        # Only relevant when artifacts are grouped by section; under name or
+        # letter-range grouping a section change does not affect storage.
+        from database26 import get_course_info as _gci
+        if (_gci(self.engine).get('artifact_grouping') or 'section') != 'section':
+            return
         base = Path(course_folder).expanduser()
+        # Current layout: <course>/<subdir>/section<N>/module<M>/...
         for subdir in ('quizzes', 'worksheets'):
+            old_group = base / subdir / f'section{old_section}'
+            if old_group.is_dir():
+                new_group = base / subdir / f'section{new_section}'
+                for old_file in old_group.rglob('*'):
+                    if not old_file.is_file() or student_code not in old_file.name:
+                        continue
+                    rel = old_file.relative_to(old_group)
+                    new_file = new_group / rel
+                    new_file.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(old_file), str(new_file))
+            # Legacy layout (pre-migration): module<M>/<subdir>/section<N>/...
             for old_path in base.glob(f'module*/{subdir}/section{old_section}'):
                 new_root = old_path.parent / f'section{new_section}'
                 for old_file in old_path.rglob('*'):
@@ -145,15 +164,23 @@ class EnrolledStudentsDialog(QDialog):
 
             for row in range(self.table.rowCount()):
                 name_item = self.table.item(row, 0)
-                code_item = self.table.item(row, 1)
-                section_item = self.table.item(row, 2)
-                email_item = self.table.item(row, 3)
+                course_name_item = self.table.item(row, 1)
+                code_item = self.table.item(row, 2)
+                section_item = self.table.item(row, 3)
+                email_item = self.table.item(row, 4)
                 section_text = section_item.text().strip() if section_item else ''
                 if section_text and not section_text.isdigit():
                     raise ValueError(f"Section for row {row + 1} must be a whole number.")
+                name_text = name_item.text().strip() if name_item else ''
+                course_name_text = course_name_item.text().strip() if course_name_item else ''
+                # storing '' keeps the derived default
+                stored_course_name = (
+                    course_name_text if course_name_text != default_course_name(name_text) else ''
+                )
                 students.append({
                     'student_id': name_item.data(Qt.ItemDataRole.UserRole) if name_item else None,
                     'name': name_item.text() if name_item else '',
+                    'course_name': stored_course_name,
                     'student_code': code_item.text() if code_item else '',
                     'section_number': int(section_text) if section_text else None,
                     'email': email_item.text() if email_item else '',
@@ -196,6 +223,23 @@ class EnrolledStudentsDialog(QDialog):
                     st['student_id'] = match.student_id
                 else:
                     return
+
+            collisions = {}
+            for st in students:
+                effective = (st.get('course_name') or '').strip() or default_course_name(st.get('name') or '')
+                if effective:
+                    collisions.setdefault(effective.casefold(), []).append(effective)
+            colliding = sorted({names[0] for names in collisions.values() if len(names) > 1})
+            if colliding:
+                QMessageBox.warning(
+                    self,
+                    'Course Name Collision',
+                    'These Course Names are shared by more than one student:\n'
+                    + '\n'.join(f'  {name}' for name in colliding)
+                    + '\n\nCourse Names are used for quiz folders and must be unique. '
+                    'Edit the Course Name column to tell the students apart, then save again.',
+                )
+                return
 
             duplicate_names = self._check_duplicate_names(students)
             duplicate_emails = self._check_duplicate_emails(students)
@@ -358,7 +402,7 @@ class RosterDuplicateDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self._refresh_table()
         layout.addWidget(self.table)
@@ -550,6 +594,20 @@ class CourseInfoPanel(QWidget):
         passing_layout.addStretch()
         form_layout.addRow("Passing Score:", passing_layout)
 
+        grouping_layout = QHBoxLayout()
+        self.artifact_grouping_combo = QComboBox()
+        self.artifact_grouping_combo.addItem('By section', 'section')
+        self.artifact_grouping_combo.addItem('By student name', 'name')
+        self.artifact_grouping_combo.addItem('By surname letter ranges', 'range')
+        self.artifact_grouping_combo.setToolTip(
+            'How quiz/worksheet artifact folders are grouped under quizzes/ and worksheets/. '
+            'Chosen once at course initialization; converting an existing course requires '
+            'the migration script.'
+        )
+        grouping_layout.addWidget(self.artifact_grouping_combo)
+        grouping_layout.addStretch()
+        form_layout.addRow("Artifact Folders:", grouping_layout)
+
         # ---- Class meeting info ----
         class_days_layout = QHBoxLayout()
         self.class_days_input = QLineEdit()
@@ -718,6 +776,9 @@ class CourseInfoPanel(QWidget):
             self.passing_threshold_input.setText(
                 str(int(passing)) if passing.is_integer() else str(passing)
             )
+            grouping = info.get('artifact_grouping', 'section') or 'section'
+            idx = self.artifact_grouping_combo.findData(grouping)
+            self.artifact_grouping_combo.setCurrentIndex(idx if idx >= 0 else 0)
             self.class_days_input.setText(info.get('class_days', 'T,Th'))
             self.class_start_input.setText(info.get('class_start_time', '15:55'))
             self.class_end_input.setText(info.get('class_end_time', '17:15'))
@@ -777,6 +838,7 @@ class CourseInfoPanel(QWidget):
                 'section_meeting_count':  int(self.section_meeting_count_input.text().strip())
                                           if self.section_meeting_count_input.text().strip().isdigit()
                                           else 12,
+                'artifact_grouping':      self.artifact_grouping_combo.currentData() or 'section',
             }
             save_course_info(self.engine, data)
 
